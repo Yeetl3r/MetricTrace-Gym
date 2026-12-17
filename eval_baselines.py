@@ -21,6 +21,7 @@ import math
 import random
 import re
 import statistics
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -81,7 +82,8 @@ class RandomPolicy:
         self, env: ESGAuditEnvironment, task_id: str, seed: int
     ) -> Dict[str, Any]:
         obs = env.reset(task_id=task_id, seed=seed)
-        rng = random.Random(seed * 1009 + hash(task_id) % 997)
+        task_hash = zlib.crc32(task_id.encode("utf-8")) % 997
+        rng = random.Random(seed * 1009 + task_hash)
         steps = 0
 
         while not obs.done:

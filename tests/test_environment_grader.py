@@ -532,7 +532,9 @@ def test_gymnasium_env_wrapper_and_check_env():
 def test_eval_baselines_smoke(tmp_path):
     out_file = tmp_path / "baseline_eval.json"
     report = run_evaluation(num_seeds=5, output_path=out_file)
+    report_repeat = run_evaluation(num_seeds=5)
     assert out_file.exists()
+    assert report == report_repeat
 
     loaded = json.loads(out_file.read_text(encoding="utf-8"))
     assert loaded["num_seeds"] == 5

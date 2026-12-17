@@ -89,7 +89,7 @@ Measured locally via `python eval_baselines.py --seeds 50 --output results/basel
 
 | Policy | Overall Mean Score | Overall Success Rate (`score >= 0.5`) | Overall Mean Steps | Easy Mean Score | Medium Mean Score | Hard Mean Score |
 |---|---:|---:|---:|---:|---:|---:|
-| `random` | 0.2055 | 2.67% | 6.21 | 0.1990 | 0.2083 | 0.2094 |
+| `random` | 0.1870 | 2.00% | 6.22 | 0.1840 | 0.1843 | 0.1926 |
 | `heuristic_search` (observation-only) | 0.9990 | 100.00% | 4.00 | 0.9990 | 0.9990 | 0.9990 |
 | `oracle` (ground-truth upper bound) | 0.9990 | 100.00% | 4.00 | 0.9990 | 0.9990 | 0.9990 |
 
