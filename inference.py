@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from typing import Any, Dict, List, Optional
 
 from openai import OpenAI
@@ -208,13 +207,18 @@ def run_task(
     env_client: ESGAuditClient,
     task_id: str,
     model_name: str,
+    seed: Optional[int] = None,
+    max_turns: Optional[int] = None,
+    max_consecutive_invalid: int = 3,
 ) -> Dict[str, Any]:
-    """Run a single task episode and return results."""
+    """Run a single task episode with bounded LLM turn and invalid-response budgets."""
 
     # ── Log header ──
     print(f"[START] task={task_id} env=MetricTrace-Gym model={model_name}", flush=True)
 
-    obs = env_client.reset(task_id=task_id)
+    obs = env_client.reset(task_id=task_id, seed=seed)
+    turn_budget = max_turns if max_turns is not None else max(1, obs.max_steps * 2)
+    invalid_limit = max(1, max_consecutive_invalid)
 
     system_prompt = (
         "You are an expert ESG Sustainability Auditor. You are analyzing a "
@@ -241,9 +245,13 @@ def run_task(
 
     rewards: List[float] = []
     step_count = 0
+    turns = 0
+    consecutive_invalid = 0
     last_error: Optional[str] = None
+    aborted_reason: Optional[str] = None
 
-    while not obs.done:
+    while not obs.done and turns < turn_budget:
+        turns += 1
         try:
             response = llm_client.chat.completions.create(
                 model=model_name,
@@ -255,6 +263,7 @@ def run_task(
             )
         except Exception as exc:
             last_error = f"LLM API error: {exc}"
+            aborted_reason = last_error
             print(f"[STEP] step={step_count + 1} action=error reward=0.00 done=false error={last_error}", flush=True)
             break
 
@@ -262,12 +271,23 @@ def run_task(
 
         # Groq strict API compatibility (strips unsupported OpenAI SDK keys)
         safe_msg = choice.message.model_dump(
-            exclude_none=True, 
-            exclude={"annotations", "audio", "refusal", "function_call"}
+            exclude_none=True,
+            exclude={"annotations", "audio", "refusal", "function_call"},
         )
 
-        # If the model doesn't call a tool, prompt it to act
+        # If the model doesn't call a tool, prompt it to act within the invalid cap
         if not choice.message.tool_calls:
+            consecutive_invalid += 1
+            last_error = "Model response contained no tool calls"
+            if consecutive_invalid >= invalid_limit:
+                aborted_reason = (
+                    f"Aborted after {consecutive_invalid} consecutive non-tool/malformed turns"
+                )
+                print(
+                    f"[STEP] step={step_count + 1} action=none reward=0.00 done=true error={aborted_reason}",
+                    flush=True,
+                )
+                break
             messages.append({"role": "assistant", "content": choice.message.content or ""})
             messages.append({
                 "role": "user",
@@ -281,9 +301,17 @@ def run_task(
 
         try:
             arguments = json.loads(tool_call.function.arguments)
-        except json.JSONDecodeError as exc:
+            if not isinstance(arguments, dict):
+                raise ValueError("Tool arguments JSON must be an object")
+        except (json.JSONDecodeError, ValueError) as exc:
+            consecutive_invalid += 1
             last_error = f"JSON parse error in tool arguments: {exc}"
             print(f"[STEP] step={step_count + 1} action={func_name} reward=-0.05 done=false error={last_error}", flush=True)
+            if consecutive_invalid >= invalid_limit:
+                aborted_reason = (
+                    f"Aborted after {consecutive_invalid} consecutive non-tool/malformed turns"
+                )
+                break
             messages.append(safe_msg)
             messages.append({
                 "role": "tool",
@@ -295,8 +323,14 @@ def run_task(
         try:
             action = tool_call_to_action(func_name, arguments)
         except Exception as exc:
+            consecutive_invalid += 1
             last_error = f"Action conversion error: {exc}"
             print(f"[STEP] step={step_count + 1} action={func_name} reward=-0.05 done=false error={last_error}", flush=True)
+            if consecutive_invalid >= invalid_limit:
+                aborted_reason = (
+                    f"Aborted after {consecutive_invalid} consecutive non-tool/malformed turns"
+                )
+                break
             messages.append(safe_msg)
             messages.append({
                 "role": "tool",
@@ -310,9 +344,11 @@ def run_task(
             obs, reward, done, info = env_client.step(action)
         except Exception as exc:
             last_error = f"Environment step error: {exc}"
+            aborted_reason = last_error
             print(f"[STEP] step={step_count + 1} action={func_name} reward=0.00 done=false error={last_error}", flush=True)
             break
 
+        consecutive_invalid = 0
         step_count += 1
         rewards.append(reward)
         last_error = obs.error
@@ -322,7 +358,8 @@ def run_task(
         print(
             f"[STEP] step={step_count} action={func_name} "
             f"reward={reward:.2f} done={done_str} "
-            f"error={last_error or 'null'}", flush=True
+            f"error={last_error or 'null'}",
+            flush=True,
         )
 
         # Update conversation
@@ -333,21 +370,28 @@ def run_task(
             "content": format_observation(obs),
         })
 
+    if not obs.done and turns >= turn_budget and aborted_reason is None:
+        aborted_reason = f"Turn budget exhausted ({turn_budget} turns)"
+        print(f"[STEP] step={step_count} action=budget reward=0.00 done=true error={aborted_reason}", flush=True)
+
     # ── Log summary ──
     success = obs.score >= 0.5
     success_str = str(success).lower()
     rewards_str = ",".join(f"{r:.2f}" for r in rewards)
     print(
         f"[END] task={task_id} success={success_str} steps={step_count} "
-        f"score={obs.score:.3f} rewards={rewards_str}", flush=True
+        f"turns={turns} score={obs.score:.3f} rewards={rewards_str}",
+        flush=True,
     )
 
     return {
         "task_id": task_id,
         "success": success,
         "steps": step_count,
+        "turns": turns,
         "score": obs.score,
         "rewards": rewards,
+        "aborted_reason": aborted_reason,
     }
 
 

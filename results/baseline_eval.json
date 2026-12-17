@@ -1,0 +1,140 @@
+{
+  "num_seeds": 50,
+  "seed_range": [
+    0,
+    49
+  ],
+  "tasks": [
+    "easy_water_consumption",
+    "medium_scope1_aggregation",
+    "hard_greenwashing_detection"
+  ],
+  "polarity_distribution": {
+    "hard_greenwashing_detection": {
+      "true": 20,
+      "false": 30
+    }
+  },
+  "policies": {
+    "random": {
+      "overall": {
+        "episodes": 150,
+        "mean_score": 0.2055,
+        "std_score": 0.1287,
+        "min_score": 0.001,
+        "max_score": 0.6,
+        "success_rate": 0.0267,
+        "mean_steps": 6.21
+      },
+      "per_task": {
+        "easy_water_consumption": {
+          "episodes": 50,
+          "mean_score": 0.199,
+          "std_score": 0.1268,
+          "min_score": 0.1,
+          "max_score": 0.6,
+          "success_rate": 0.04,
+          "mean_steps": 5.62
+        },
+        "medium_scope1_aggregation": {
+          "episodes": 50,
+          "mean_score": 0.2083,
+          "std_score": 0.1251,
+          "min_score": 0.087,
+          "max_score": 0.565,
+          "success_rate": 0.02,
+          "mean_steps": 6.2
+        },
+        "hard_greenwashing_detection": {
+          "episodes": 50,
+          "mean_score": 0.2094,
+          "std_score": 0.1363,
+          "min_score": 0.001,
+          "max_score": 0.536,
+          "success_rate": 0.02,
+          "mean_steps": 6.82
+        }
+      }
+    },
+    "heuristic_search": {
+      "overall": {
+        "episodes": 150,
+        "mean_score": 0.999,
+        "std_score": 0.0,
+        "min_score": 0.999,
+        "max_score": 0.999,
+        "success_rate": 1.0,
+        "mean_steps": 4
+      },
+      "per_task": {
+        "easy_water_consumption": {
+          "episodes": 50,
+          "mean_score": 0.999,
+          "std_score": 0.0,
+          "min_score": 0.999,
+          "max_score": 0.999,
+          "success_rate": 1.0,
+          "mean_steps": 3
+        },
+        "medium_scope1_aggregation": {
+          "episodes": 50,
+          "mean_score": 0.999,
+          "std_score": 0.0,
+          "min_score": 0.999,
+          "max_score": 0.999,
+          "success_rate": 1.0,
+          "mean_steps": 5
+        },
+        "hard_greenwashing_detection": {
+          "episodes": 50,
+          "mean_score": 0.999,
+          "std_score": 0.0,
+          "min_score": 0.999,
+          "max_score": 0.999,
+          "success_rate": 1.0,
+          "mean_steps": 4
+        }
+      }
+    },
+    "oracle": {
+      "overall": {
+        "episodes": 150,
+        "mean_score": 0.999,
+        "std_score": 0.0,
+        "min_score": 0.999,
+        "max_score": 0.999,
+        "success_rate": 1.0,
+        "mean_steps": 4
+      },
+      "per_task": {
+        "easy_water_consumption": {
+          "episodes": 50,
+          "mean_score": 0.999,
+          "std_score": 0.0,
+          "min_score": 0.999,
+          "max_score": 0.999,
+          "success_rate": 1.0,
+          "mean_steps": 3
+        },
+        "medium_scope1_aggregation": {
+          "episodes": 50,
+          "mean_score": 0.999,
+          "std_score": 0.0,
+          "min_score": 0.999,
+          "max_score": 0.999,
+          "success_rate": 1.0,
+          "mean_steps": 5
+        },
+        "hard_greenwashing_detection": {
+          "episodes": 50,
+          "mean_score": 0.999,
+          "std_score": 0.0,
+          "min_score": 0.999,
+          "max_score": 0.999,
+          "success_rate": 1.0,
+          "mean_steps": 4
+        }
+      }
+    }
+  }
+}

@@ -20,9 +20,9 @@ State:
 from __future__ import annotations
 
 import enum
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, model_validator
 
 
 # ---------------------------------------------------------------------------
@@ -48,10 +48,12 @@ class SearchPageArgs(BaseModel):
         description="Direct page number to navigate to (1-indexed).",
     )
 
-    @field_validator("page_number", "query", mode="before")
-    @classmethod
-    def at_least_one(cls, v: Any, info: Any) -> Any:  # noqa: ANN401
-        return v
+    @model_validator(mode="after")
+    def validate_query_or_page(self) -> "SearchPageArgs":
+        has_query = self.query is not None and len(self.query.strip()) > 0
+        if not has_query and self.page_number is None:
+            raise ValueError("SearchPage requires at least one of 'query' or 'page_number'")
+        return self
 
 
 class ExtractTableArgs(BaseModel):
@@ -110,28 +112,21 @@ class Action(BaseModel):
         description="Arguments when action_type is 'submit_finding'.",
     )
 
-    @field_validator("search_page", mode="after")
-    @classmethod
-    def validate_search_args(cls, v: Optional[SearchPageArgs], info: Any) -> Optional[SearchPageArgs]:
-        if info.data.get("action_type") == ActionType.SEARCH_PAGE and v is None:
-            raise ValueError("search_page arguments required when action_type is 'search_page'")
-        if v is not None and v.query is None and v.page_number is None:
-            raise ValueError("SearchPage requires at least one of 'query' or 'page_number'")
-        return v
-
-    @field_validator("extract_table", mode="after")
-    @classmethod
-    def validate_extract_args(cls, v: Optional[ExtractTableArgs], info: Any) -> Optional[ExtractTableArgs]:
-        if info.data.get("action_type") == ActionType.EXTRACT_TABLE and v is None:
-            raise ValueError("extract_table arguments required when action_type is 'extract_table'")
-        return v
-
-    @field_validator("submit_finding", mode="after")
-    @classmethod
-    def validate_submit_args(cls, v: Optional[SubmitFindingArgs], info: Any) -> Optional[SubmitFindingArgs]:
-        if info.data.get("action_type") == ActionType.SUBMIT_FINDING and v is None:
-            raise ValueError("submit_finding arguments required when action_type is 'submit_finding'")
-        return v
+    @model_validator(mode="after")
+    def validate_action_payload(self) -> "Action":
+        if self.action_type == ActionType.SEARCH_PAGE:
+            if self.search_page is None:
+                raise ValueError("search_page arguments required when action_type is 'search_page'")
+            has_query = self.search_page.query is not None and len(self.search_page.query.strip()) > 0
+            if not has_query and self.search_page.page_number is None:
+                raise ValueError("SearchPage requires at least one of 'query' or 'page_number'")
+        elif self.action_type == ActionType.EXTRACT_TABLE:
+            if self.extract_table is None:
+                raise ValueError("extract_table arguments required when action_type is 'extract_table'")
+        elif self.action_type == ActionType.SUBMIT_FINDING:
+            if self.submit_finding is None:
+                raise ValueError("submit_finding arguments required when action_type is 'submit_finding'")
+        return self
 
 
 # ---------------------------------------------------------------------------
@@ -258,3 +253,4 @@ class State(BaseModel):
     correct_pages_found: bool = False
     correct_table_extracted: bool = False
     partial_value_match: bool = False
+    seed: Optional[int] = None

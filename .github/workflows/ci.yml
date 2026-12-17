@@ -17,5 +17,5 @@ jobs:
         run: pip install -r requirements.txt pytest ruff
       - name: Lint (syntax errors and undefined names)
         run: ruff check --select E9,F63,F7,F82 .
-      - name: Unit tests (reward and grader functions, offline)
-        run: pytest -c tests/pytest.ini tests -q
+      - name: Unit tests (bare pytest, offline)
+        run: pytest -q

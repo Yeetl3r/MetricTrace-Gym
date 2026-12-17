@@ -1,6 +1,6 @@
 """
-ESG-Audit-Gym: EnvClient (Client-Side Wrapper)
-===============================================
+MetricTrace-Gym: EnvClient (Client-Side Wrapper)
+================================================
 Thin HTTP client that wraps the server API, providing a Pythonic
 interface for agents and inference scripts.
 
@@ -8,31 +8,41 @@ Usage:
     from client import ESGAuditClient
 
     client = ESGAuditClient(base_url="http://localhost:8000")
-    obs = client.reset(task_id="easy_water_consumption")
+    obs = client.reset(task_id="easy_water_consumption", seed=42)
     obs, reward, done, info = client.step(action)
     state = client.state()
 """
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
-from models import Action, Observation, State
+try:
+    from .models import Action, Observation, State
+except (ImportError, ValueError):
+    from models import Action, Observation, State
 
 
 class ESGAuditClient:
-    """Client-side EnvClient wrapper for ESG-Audit-Gym."""
+    """Client-side EnvClient wrapper for MetricTrace-Gym."""
 
     def __init__(
         self,
         base_url: str = "http://localhost:8000",
         timeout: float = 30.0,
+        session_id: Optional[str] = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
-        self._client = httpx.Client(base_url=self._base_url, timeout=self._timeout)
+        self.session_id = session_id or str(uuid.uuid4())
+        self._client = httpx.Client(
+            base_url=self._base_url,
+            timeout=self._timeout,
+            headers={"X-Session-Id": self.session_id},
+        )
 
     def close(self) -> None:
         """Close the underlying HTTP client."""
@@ -58,9 +68,12 @@ class ESGAuditClient:
         resp.raise_for_status()
         return resp.json()
 
-    def reset(self, task_id: str) -> Observation:
-        """Reset the environment for the given task."""
-        resp = self._client.post("/reset", json={"task_id": task_id})
+    def reset(self, task_id: str, seed: Optional[int] = None) -> Observation:
+        """Reset the environment for the given task and optional procedural seed."""
+        payload: Dict[str, Any] = {"task_id": task_id}
+        if seed is not None:
+            payload["seed"] = seed
+        resp = self._client.post("/reset", json=payload)
         resp.raise_for_status()
         return Observation.model_validate(resp.json())
 
@@ -80,3 +93,9 @@ class ESGAuditClient:
         resp = self._client.get("/state")
         resp.raise_for_status()
         return State.model_validate(resp.json())
+
+    def delete_session(self) -> Dict[str, Any]:
+        """Explicitly release this client's server-side session."""
+        resp = self._client.delete("/session")
+        resp.raise_for_status()
+        return resp.json()

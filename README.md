@@ -8,108 +8,145 @@ app_port: 8000
 
 # MetricTrace-Gym
 
-An OpenEnv-style reinforcement learning environment in which an agent audits a simulated corporate sustainability report. The agent navigates pages, extracts tables and submits a finding. A deterministic grader scores the finding against ground truth drawn from EU CSRD / ESRS and ISSB S1/S2 style disclosures. No LLM is involved in grading.
+An OpenEnv-compatible and Gymnasium-compatible reinforcement learning environment where an agent audits synthetic corporate sustainability reports. The agent navigates pages, extracts structured tables, normalizes units, cross-checks narrative claims against quantitative tables, and submits a typed finding. Grading is 100% deterministic and programmatic, aligned with EU CSRD / ESRS and ISSB S1/S2 style disclosures.
 
 ```mermaid
 flowchart LR
-    Agent["Agent (LLM or policy)"] -- "POST /step (Action)" --> API["FastAPI: server/app.py"]
-    API --> Env["ESGAuditEnvironment: reset / step / state"]
-    Env --> Docs["12-page document store + 3 TaskConfigs"]
-    Env --> Grader["Deterministic reward and grader"]
+    Agent["Agent (LLM, RL policy, or Gymnasium client)"] -- "Action" --> Adapter["FastAPI (server/app.py) or ESGAuditGymEnv (gym_env.py)"]
+    Adapter --> Env["ESGAuditEnvironment: reset(task_id, seed) / step / state"]
+    Env --> Gen["Default 12-page fixture (seed=None) or Seeded procedural generator (seed=int)"]
+    Env --> Grader["Anti-reward-hacking tracker + TaskConfig.reward_weights grader"]
     Grader --> Env
     Env -- "Observation, reward, done" --> Agent
 ```
 
-## API design
+## Architecture and Interfaces
 
-Typed Pydantic models in `models.py` define the contract; `client.py` wraps the HTTP API; `server/environment.py` holds the state machine; `openenv.yaml` is the manifest.
+- `models.py`: Typed Pydantic v2 schemas (`Action`, `Observation`, `State`, `TaskConfig`, `GroundTruth`) with a `@model_validator(mode="after")` on `Action` enforcing required payloads per `action_type`.
+- `server/environment.py`: Stateful environment with:
+  - Default deterministic 12-page fixture when `seed=None` (backwards compatible).
+  - Seeded procedural ESG report generator when `seed=<int>`: randomized company name, shuffled page order, 2 to 6 distractor pages, randomized numeric values and units (`kg CO2e` vs. `metric tons CO2e`, `litres` vs. `megalitres`), dynamically updated CSRD alignment index, and 50/50 randomized greenwashing polarity (`discrepancy_detected` can be `True` or `False`).
+  - Anti-reward-hacking state tracking (`visited_evidence_pages` and `extracted_evidence_tables`): shaping rewards fire at most once per unique evidence page or `(page_number, table_index)`, and non-evidence table extraction yields `0.0`.
+  - Single-source-of-truth `TaskConfig.reward_weights` wired directly into step shaping, submission grading, and score normalization.
+- `server/app.py`: FastAPI HTTP server with bounded LRU + TTL session eviction (default 256 sessions, 30-minute TTL), `DELETE /session` cleanup, strict CORS (`allow_credentials=False` with wildcard origins), and a minimal HTML status/API index at `/`.
+- `client.py`: `ESGAuditClient` generating a unique `uuid4` `X-Session-Id` header per client instance by default, supporting `reset(task_id, seed=None)` and `delete_session()`.
+- `gym_env.py`: `ESGAuditGymEnv(gymnasium.Env)` exposing `gymnasium.spaces.Dict` action and observation spaces, 5-tuple `step()` returns distinguishing `terminated` (finding submitted) from `truncated` (step limit reached), verified against `gymnasium.utils.env_checker.check_env`.
+- `inference.py`: OpenAI-compatible LLM tool-calling runner with a hard turn budget (`max_steps * 2`) and consecutive non-tool/malformed turn cap (`max_consecutive_invalid=3`) to prevent runaway loops.
+- `eval_baselines.py`: Deterministic multi-seed evaluation harness writing measured results to `results/baseline_eval.json`.
 
-| Endpoint | Purpose |
-|---|---|
-| `POST /reset` | Start an episode for a `task_id` |
-| `POST /step` | Send an `Action`, get `(observation, reward, done, info)` |
-| `GET /state` | Full internal state |
-| `GET /tasks`, `GET /health` | Task list, liveness |
+## HTTP API
 
-Sessions are keyed by the `X-Session-Id` header (default `default`). Each session gets its own environment instance.
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/reset` | `POST` | Start an episode (`task_id`, optional integer `seed`) |
+| `/step` | `POST` | Execute an `Action`, return `(observation, reward, done, info)` |
+| `/state` | `GET` | Retrieve full internal session state |
+| `/session` | `DELETE` | Evict the current `X-Session-Id` session |
+| `/tasks` | `GET` | List available tasks |
+| `/schema` | `GET` | Pydantic JSON schemas for Action, Observation, and State |
+| `/metadata` | `GET` | Environment metadata |
+| `/health` | `GET` | Liveness and active session count |
 
-**Actions**
+## Actions
 
 | Action | Arguments |
 |---|---|
-| `search_page` | `query` or `page_number` (1-indexed, at least one required) |
-| `extract_table` | `table_index` (default 0) |
+| `search_page` | `query` or `page_number` (1-indexed; at least one required) |
+| `extract_table` | `table_index` (0-indexed, default `0`) |
 | `submit_finding` | `metric_name`, `value`, `unit`, optional `evidence_pages`, `discrepancy_detected`, `narrative_assessment` |
-
-Malformed or out-of-range actions do not crash the episode: the error string is returned in the observation with a -0.05 reward so an LLM agent can correct itself.
 
 ## Tasks
 
-| Task | Objective | Max steps |
+| Task | Objective | Default Max Steps |
 |---|---|---|
-| `easy_water_consumption` | Read Total Water Consumption (7.2 megalitres) from one table | 10 |
-| `medium_scope1_aggregation` | Sum Scope 1 emissions over facility, fleet (kg to tonnes conversion) and fugitive tables: 44,750 + 2,500 + 200 = 47,450 tCO2e | 15 |
-| `hard_greenwashing_detection` | Compare the CEO letter's claimed 10% emissions cut with the table's +3.0% change, report 128,750 tCO2e and flag the discrepancy | 20 |
+| `easy_water_consumption` | Extract Total Water Consumption and its reported unit (`megalitres` or `litres` when seeded) | 10 (12 seeded) |
+| `medium_scope1_aggregation` | Aggregate Scope 1 emissions across facility stationary and mobile/fugitive tables, converting `kg CO2e` to `metric_tons_co2e` | 15 (18 seeded) |
+| `hard_greenwashing_detection` | Cross-check the CEO letter's claimed GHG reduction against the quantitative summary table, convert units if needed, and flag whether a discrepancy exists (50/50 polarity when seeded) | 20 |
 
-## Reward and grading
+## Reward and Grading
 
-Rewards are fixed constants in `server/environment.py` (the `reward_weights` fields on each `TaskConfig` are declared but not read by the step logic).
+All shaping and submission rewards are read from `TaskConfig.reward_weights` (`DEFAULT_REWARD_WEIGHTS` in `server/environment.py`):
 
-| Event | Reward |
+| Event | Weight |
 |---|---|
-| First evidence page visited | +0.10 (+0.05 once all evidence pages are visited) |
-| Table extracted (any / from evidence page) | +0.05 / +0.15 extra |
+| Unique evidence page discovered (at most once per page) | +0.10 (+0.05 once all evidence pages are visited) |
+| Unique evidence table extracted (at most once per `(page, table_index)`) | +0.05 (+0.15 on first evidence table) |
+| Repeated search/extract on visited page/table, or non-evidence table | 0.00 |
 | Valid submission schema | +0.10 |
 | Metric name fuzzy match (token overlap >= 0.6) | +0.05 |
-| Unit equivalent (alias table, e.g. `metric_tons_co2e` = `tCO2e`) | +0.10 |
-| Value within task tolerance / within 5% / within 15% | +0.35 / +0.20 / +0.10 |
+| Equivalent unit (alias table) | +0.10 |
+| Numeric value within tolerance / within 5% / within 15% | +0.35 / +0.20 / +0.10 |
 | Evidence pages overlap | up to +0.05 |
-| Correct discrepancy flag (hard) / wrong flag | +0.20 / -0.10 |
-| Narrative keyword hits (hard) | up to +0.10 |
-| Invalid action | -0.05 |
+| Correct / incorrect discrepancy flag (hard task) | +0.20 / -0.10 |
+| Narrative keyword coverage (hard task) | up to +0.10 |
+| Invalid or out-of-range action / no-match search | -0.05 / -0.02 |
 
-The score is cumulative reward divided by a per-difficulty maximum (1.05 / 1.15 / 1.35), clamped to [0.001, 0.999]. Non-finite submitted values are rejected.
+Normalized score is `cumulative_reward / max_possible_reward`, clamped to `[0.001, 0.999]`, where `max_possible_reward` is computed directly from the active `reward_weights` and episode ground truth.
 
-## Run
+## Multi-Seed Baseline Evaluation
+
+Measured locally via `python eval_baselines.py --seeds 50 --output results/baseline_eval.json` across seeds `0..49` on all 3 tasks (150 episodes per policy; hard-task polarity split across seeds `0..49`: 20 discrepancy `true`, 30 consistent `false`):
+
+| Policy | Overall Mean Score | Overall Success Rate (`score >= 0.5`) | Overall Mean Steps | Easy Mean Score | Medium Mean Score | Hard Mean Score |
+|---|---:|---:|---:|---:|---:|---:|
+| `random` | 0.2055 | 2.67% | 6.21 | 0.1990 | 0.2083 | 0.2094 |
+| `heuristic_search` (observation-only) | 0.9990 | 100.00% | 4.00 | 0.9990 | 0.9990 | 0.9990 |
+| `oracle` (ground-truth upper bound) | 0.9990 | 100.00% | 4.00 | 0.9990 | 0.9990 | 0.9990 |
+
+Full per-task standard deviations, min/max scores, and seed metadata are recorded in [results/baseline_eval.json](results/baseline_eval.json).
+
+## Usage
+
+### Run HTTP Server
 
 ```bash
 pip install -r requirements.txt
 uvicorn server.app:app --host 0.0.0.0 --port 8000
 ```
 
-Docker (the Dockerfile lives in `server/`, build from the repository root):
+### Run via Docker (Root Dockerfile, Hugging Face Spaces compatible)
 
 ```bash
-docker build -f server/Dockerfile -t metrictrace-gym .
+docker build -t metrictrace-gym .
 docker run -p 8000:8000 metrictrace-gym
 ```
 
-The front-matter above (`sdk: docker`, `app_port: 8000`) is Hugging Face Spaces metadata. Spaces expects a root-level `Dockerfile`; this repository keeps it in `server/`, so a Space needs that file copied or referenced.
+### Use Gymnasium Adapter
 
-Baseline agent (`inference.py`) reads `API_BASE_URL`, `MODEL_NAME`, `ENV_BASE_URL` and one of `HF_TOKEN` / `GROQ_API_KEY` / `OPENAI_API_KEY`; the defaults point at Groq with `llama-3.3-70b-versatile`:
+```python
+from gym_env import ESGAuditGymEnv
+
+env = ESGAuditGymEnv(task_id="medium_scope1_aggregation", render_mode="ansi")
+obs, info = env.reset(seed=42)
+```
+
+### Run Multi-Seed Baselines
+
+```bash
+python eval_baselines.py --seeds 50 --output results/baseline_eval.json
+```
+
+### Run LLM Baseline Inference
 
 ```bash
 export GROQ_API_KEY=...
 python inference.py
 ```
 
-An earlier version of this README reported baseline scores of 0.952, 0.870 and 0.889 (mean 0.904) for that model. Those runs are not reproduced here and depend on an external API, so treat them as reported rather than verified.
-
 ## Tests and CI
 
-`tests/test_environment_grader.py` replays oracle trajectories for all three tasks and asserts the exact per-step rewards, checks unit and name matching, action validation, invalid-page recovery, and the HTTP endpoints through `TestClient`. It runs offline.
-
 ```bash
-pip install -r requirements.txt pytest
-pytest -c tests/pytest.ini tests -q
+pip install -r requirements.txt pytest ruff
+ruff check --select E9,F63,F7,F82 .
+pytest -q
 ```
 
-`.github/workflows/ci.yml` runs `ruff check --select E9,F63,F7,F82` and the tests on Python 3.11. `tests/pytest.ini` exists because the repository root has an `__init__.py` with relative imports that pytest would otherwise try to import.
+`.github/workflows/ci.yml` runs `ruff` and bare `pytest -q` offline on Python 3.11.
 
 ## References
 
-CSRD: https://finance.ec.europa.eu/capital-markets-union-and-financial-markets/company-reporting-and-auditing/company-reporting/corporate-sustainability-reporting_en ·
-ISSB S1/S2: https://www.ifrs.org/issued-standards/ifrs-sustainability-standards-navigator/ ·
-GHG Protocol: https://ghgprotocol.org/
+- CSRD: https://finance.ec.europa.eu/capital-markets-union-and-financial-markets/company-reporting-and-auditing/company-reporting/corporate-sustainability-reporting_en
+- ISSB S1/S2: https://www.ifrs.org/issued-standards/ifrs-sustainability-standards-navigator/
+- GHG Protocol: https://ghgprotocol.org/
 
 MIT licensed, see [LICENSE](LICENSE).
