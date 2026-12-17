@@ -1,12 +1,12 @@
-# OpenEnv Manifest — ESG-Audit-Gym
-# =================================
+# OpenEnv Manifest - MetricTrace-Gym
+# ==================================
 spec_version: 1
 name: MetricTrace-Gym
 
 environment:
   name: MetricTrace-Gym
-  display_name: "ESG-Audit-Gym"
-  version: "1.0.0"
+  display_name: "MetricTrace-Gym"
+  version: "1.1.0"
   description: >
     An OpenEnv-compliant reinforcement learning environment where an AI
     agent acts as a Sustainability Auditor. The agent navigates a simulated
@@ -14,7 +14,7 @@ environment:
     and validates them against the CSRD/ISSB regulatory framework.
 
   authors:
-    - name: "ESG-Audit-Gym Team"
+    - name: "MetricTrace-Gym Team"
 
   tags:
     - esg
@@ -34,14 +34,16 @@ components:
     environment: server/environment.py
     dockerfile: server/Dockerfile
 
-# ── Inference ───────────────────────────────────────────────────────────
+# -- Inference ---------------------------------------------------------
 inference:
   script: inference.py
   env_vars:
     - API_BASE_URL
     - MODEL_NAME
+    - GROQ_API_KEY
     - HF_TOKEN
     - ENV_BASE_URL
+    - METRICTRACE_EXPOSE_GROUND_TRUTH
 
 # ── Tasks ───────────────────────────────────────────────────────────────
 tasks:
@@ -65,8 +67,10 @@ tasks:
     name: "Detect Greenwashing Discrepancy"
     difficulty: hard
     description: >
-      Cross-validate the CEO's narrative claim of a '10% reduction in
-      emissions' against quantitative data to identify greenwashing.
+      Cross-validate the CEO's narrative emissions reduction claim against
+      quantitative data to determine whether a greenwashing discrepancy
+      exists. The default fixture contains a discrepancy; seeded procedural
+      episodes randomize 50/50 discrepancy polarity (discrepancy true or false).
     max_steps: 20
 
 # ── Action Space ────────────────────────────────────────────────────────

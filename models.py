@@ -233,7 +233,14 @@ class TaskConfig(BaseModel):
     task_name: str
     difficulty: Literal["easy", "medium", "hard"]
     description: str
-    ground_truth: GroundTruth
+    ground_truth: Optional[GroundTruth] = Field(
+        default=None,
+        description=(
+            "Ground-truth answer for programmatic grading. Omitted in HTTP "
+            "GET /state responses while an episode is in progress unless "
+            "METRICTRACE_EXPOSE_GROUND_TRUTH=1 is set."
+        ),
+    )
     max_steps: int = 20
     reward_weights: Dict[str, float] = Field(default_factory=dict)
 

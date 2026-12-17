@@ -78,6 +78,7 @@ class ESGAuditGymEnv(_BaseEnv):  # type: ignore[misc]
         - metric_name: Text(max_length=128)
         - value: Box(low=-1e12, high=1e12, shape=(1,), dtype=float64)
         - unit: Text(max_length=64)
+        - evidence_pages: MultiBinary(max_pages) -> 1-indexed page citation bitmask (index i = page i+1)
         - discrepancy_detected: Discrete(3) -> 0=None, 1=False, 2=True
         - narrative_assessment: Text(max_length=512)
 
@@ -112,6 +113,7 @@ class ESGAuditGymEnv(_BaseEnv):  # type: ignore[misc]
                 "metric_name": spaces.Text(min_length=0, max_length=128, charset=_PRINTABLE_CHARSET),
                 "value": spaces.Box(low=-1e12, high=1e12, shape=(1,), dtype=np.float64),
                 "unit": spaces.Text(min_length=0, max_length=64, charset=_PRINTABLE_CHARSET),
+                "evidence_pages": spaces.MultiBinary(max_pages),
                 "discrepancy_detected": spaces.Discrete(3),
                 "narrative_assessment": spaces.Text(
                     min_length=0, max_length=512, charset=_PRINTABLE_CHARSET
@@ -251,7 +253,21 @@ class ESGAuditGymEnv(_BaseEnv):  # type: ignore[misc]
         else:
             discrepancy = int(disc_raw) == 2
 
-        evidence_pages = [int(p) for p in action_dict.get("evidence_pages", [])]
+        raw_evidence = action_dict.get("evidence_pages")
+        if raw_evidence is None:
+            evidence_pages: List[int] = []
+        elif isinstance(raw_evidence, np.ndarray):
+            evidence_pages = [
+                idx + 1 for idx, flag in enumerate(raw_evidence.flat) if int(flag) != 0
+            ]
+        elif (
+            isinstance(raw_evidence, (list, tuple))
+            and len(raw_evidence) == self.max_pages
+            and all(v in (0, 1, False, True) for v in raw_evidence)
+        ):
+            evidence_pages = [idx + 1 for idx, flag in enumerate(raw_evidence) if int(flag) != 0]
+        else:
+            evidence_pages = [int(p) for p in raw_evidence if int(p) >= 1]
         narrative = str(action_dict.get("narrative_assessment", "")).strip() or None
 
         return Action(

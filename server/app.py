@@ -4,7 +4,7 @@ MetricTrace-Gym: FastAPI Application Factory
 Implements the OpenEnv HTTP API with endpoints for:
   POST   /reset    - Start a new episode (optional seed for procedural reports)
   POST   /step     - Execute an action
-  GET    /state    - Retrieve full internal state
+  GET    /state    - Retrieve session state (ground_truth redacted while active unless METRICTRACE_EXPOSE_GROUND_TRUTH=1)
   DELETE /session  - Release a session from memory
   GET    /tasks    - List available tasks
   GET    /health   - Health check
@@ -102,7 +102,7 @@ LANDING_PAGE_HTML = """<!DOCTYPE html>
             <tr><td><a href="/metadata">/metadata</a></td><td>GET</td><td>Environment metadata</td></tr>
             <tr><td><code>/reset</code></td><td>POST</td><td>Start an episode (<code>task_id</code>, optional <code>seed</code>)</td></tr>
             <tr><td><code>/step</code></td><td>POST</td><td>Execute an <code>Action</code> and receive reward and observation</td></tr>
-            <tr><td><code>/state</code></td><td>GET</td><td>Inspect current session internal state</td></tr>
+            <tr><td><code>/state</code></td><td>GET</td><td>Inspect current session state (<code>ground_truth</code> redacted until episode completes unless <code>METRICTRACE_EXPOSE_GROUND_TRUTH=1</code>)</td></tr>
             <tr><td><code>/session</code></td><td>DELETE</td><td>Evict the current <code>X-Session-Id</code> session</td></tr>
         </tbody>
     </table>
@@ -185,10 +185,19 @@ class _SessionStore:
 # ── Application Factory ────────────────────────────────────────────────
 
 
+def _should_expose_ground_truth(explicit: Optional[bool] = None) -> bool:
+    """Return True if ground_truth should be exposed mid-episode over HTTP."""
+    if explicit is not None:
+        return explicit
+    raw = os.getenv("METRICTRACE_EXPOSE_GROUND_TRUTH", "").strip().lower()
+    return raw in {"1", "true", "yes", "on"}
+
+
 def create_app(
     max_sessions: int = DEFAULT_MAX_SESSIONS,
     session_ttl_seconds: float = DEFAULT_SESSION_TTL_SECONDS,
     clock: Callable[[], float] = time.monotonic,
+    expose_ground_truth: Optional[bool] = None,
 ) -> FastAPI:
     """FastAPI application factory for MetricTrace-Gym."""
 
@@ -324,9 +333,13 @@ def create_app(
     @app.get("/state", response_model=State, tags=["environment"])
     async def get_state(env: ESGAuditEnvironment = Depends(get_env)) -> State:
         try:
-            return env.state()
+            state = env.state()
         except RuntimeError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+
+        if not state.done and not _should_expose_ground_truth(expose_ground_truth):
+            state.task_config.ground_truth = None
+        return state
 
     # ── Session Cleanup ──
     @app.delete("/session", tags=["environment"])

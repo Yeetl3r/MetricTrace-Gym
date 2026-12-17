@@ -1213,6 +1213,7 @@ class ESGAuditEnvironment:
 
             # Anti-reward-hacking: grant page-discovery shaping AT MOST ONCE per unique evidence page
             gt = state.task_config.ground_truth
+            assert gt is not None
             if page.page_number in gt.evidence_pages:
                 if page.page_number not in self.visited_evidence_pages:
                     self.visited_evidence_pages.add(page.page_number)
@@ -1264,6 +1265,7 @@ class ESGAuditEnvironment:
         state.tables_extracted.append(current.page_number)
         table_key = (current.page_number, idx)
         gt = state.task_config.ground_truth
+        assert gt is not None
 
         reward = 0.0
         feedback = f"Extracted table from page {current.page_number}: '{table.caption or 'Untitled'}'"
@@ -1301,6 +1303,7 @@ class ESGAuditEnvironment:
 
         state = self._state
         gt = state.task_config.ground_truth
+        assert gt is not None
 
         reward = 0.0
         feedback_parts: List[str] = []
@@ -1397,6 +1400,7 @@ class ESGAuditEnvironment:
         state = self._state
         rw = self._weights()
         gt = state.task_config.ground_truth
+        assert gt is not None
 
         num_ev_pages = len(gt.evidence_pages)
         num_ev_tables = sum(

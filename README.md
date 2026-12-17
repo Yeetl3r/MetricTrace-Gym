@@ -28,9 +28,9 @@ flowchart LR
   - Seeded procedural ESG report generator when `seed=<int>`: randomized company name, shuffled page order, 2 to 6 distractor pages, randomized numeric values and units (`kg CO2e` vs. `metric tons CO2e`, `litres` vs. `megalitres`), dynamically updated CSRD alignment index, and 50/50 randomized greenwashing polarity (`discrepancy_detected` can be `True` or `False`).
   - Anti-reward-hacking state tracking (`visited_evidence_pages` and `extracted_evidence_tables`): shaping rewards fire at most once per unique evidence page or `(page_number, table_index)`, and non-evidence table extraction yields `0.0`.
   - Single-source-of-truth `TaskConfig.reward_weights` wired directly into step shaping, submission grading, and score normalization.
-- `server/app.py`: FastAPI HTTP server with bounded LRU + TTL session eviction (default 256 sessions, 30-minute TTL), `DELETE /session` cleanup, strict CORS (`allow_credentials=False` with wildcard origins), and a minimal HTML status/API index at `/`.
+- `server/app.py`: FastAPI HTTP server with bounded LRU + TTL session eviction (default 256 sessions, 30-minute TTL), `DELETE /session` cleanup, strict CORS (`allow_credentials=False` with wildcard origins), anti-leak `GET /state` redaction (omits `task_config.ground_truth` while `done=False` unless `METRICTRACE_EXPOSE_GROUND_TRUTH=1` is set), and a minimal HTML status/API index at `/`.
 - `client.py`: `ESGAuditClient` generating a unique `uuid4` `X-Session-Id` header per client instance by default, supporting `reset(task_id, seed=None)` and `delete_session()`.
-- `gym_env.py`: `ESGAuditGymEnv(gymnasium.Env)` exposing `gymnasium.spaces.Dict` action and observation spaces, 5-tuple `step()` returns distinguishing `terminated` (finding submitted) from `truncated` (step limit reached), verified against `gymnasium.utils.env_checker.check_env`.
+- `gym_env.py`: `ESGAuditGymEnv(gymnasium.Env)` exposing `gymnasium.spaces.Dict` action and observation spaces (including a `MultiBinary(max_pages)` `evidence_pages` bitmask for page citations), 5-tuple `step()` returns distinguishing `terminated` (finding submitted) from `truncated` (step limit reached), verified against `gymnasium.utils.env_checker.check_env`.
 - `inference.py`: OpenAI-compatible LLM tool-calling runner with a hard turn budget (`max_steps * 2`) and consecutive non-tool/malformed turn cap (`max_consecutive_invalid=3`) to prevent runaway loops.
 - `eval_baselines.py`: Deterministic multi-seed evaluation harness writing measured results to `results/baseline_eval.json`.
 
@@ -40,7 +40,7 @@ flowchart LR
 |---|---|---|
 | `/reset` | `POST` | Start an episode (`task_id`, optional integer `seed`) |
 | `/step` | `POST` | Execute an `Action`, return `(observation, reward, done, info)` |
-| `/state` | `GET` | Retrieve full internal session state |
+| `/state` | `GET` | Retrieve session state (`task_config.ground_truth` is redacted while `done=False` unless `METRICTRACE_EXPOSE_GROUND_TRUTH=1`; full state returned once `done=True`) |
 | `/session` | `DELETE` | Evict the current `X-Session-Id` session |
 | `/tasks` | `GET` | List available tasks |
 | `/schema` | `GET` | Pydantic JSON schemas for Action, Observation, and State |

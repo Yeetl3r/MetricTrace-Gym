@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List
 
 import gymnasium as gym
+import numpy as np
 import pytest
 from fastapi.testclient import TestClient
 from gymnasium.utils.env_checker import check_env
@@ -392,10 +393,69 @@ def test_client_unique_session_id_isolation():
         assert obs2.task_difficulty == "hard"
         assert c1.state().task_config.task_id == "easy_water_consumption"
         assert c2.state().task_config.task_id == "hard_greenwashing_detection"
+        assert c1.state().task_config.ground_truth is None
+        assert c2.state().task_config.ground_truth is None
         assert c1.delete_session()["deleted"] is True
     finally:
         c1.close()
         c2.close()
+
+
+def test_http_state_redacts_ground_truth_until_done_or_env_flag(monkeypatch):
+    monkeypatch.delenv("METRICTRACE_EXPOSE_GROUND_TRUTH", raising=False)
+    gated_app = create_app()
+    client = TestClient(gated_app)
+    headers = {"X-Session-Id": "gt-gate-test"}
+
+    # Start episode: ground_truth must be redacted while done=False
+    assert client.post("/reset", json={"task_id": "easy_water_consumption"}, headers=headers).status_code == 200
+    mid_state = client.get("/state", headers=headers)
+    assert mid_state.status_code == 200
+    mid_payload = mid_state.json()
+    assert mid_payload["done"] is False
+    assert mid_payload["task_config"]["ground_truth"] is None
+
+    # Enabling METRICTRACE_EXPOSE_GROUND_TRUTH=1 exposes ground_truth mid-episode
+    monkeypatch.setenv("METRICTRACE_EXPOSE_GROUND_TRUTH", "1")
+    debug_state = client.get("/state", headers=headers)
+    assert debug_state.status_code == 200
+    assert debug_state.json()["task_config"]["ground_truth"] is not None
+    assert debug_state.json()["task_config"]["ground_truth"]["value"] == pytest.approx(7.2)
+
+    # Disabling env var again restores redaction while still in progress
+    monkeypatch.setenv("METRICTRACE_EXPOSE_GROUND_TRUTH", "0")
+    redacted_again = client.get("/state", headers=headers)
+    assert redacted_again.status_code == 200
+    assert redacted_again.json()["task_config"]["ground_truth"] is None
+
+    # Completing episode (submit_finding -> done=True) exposes full ground_truth
+    submit_resp = client.post(
+        "/step",
+        json={
+            "action_type": "submit_finding",
+            "submit_finding": {
+                "metric_name": "Total Water Consumption",
+                "value": 7.2,
+                "unit": "megalitres",
+                "evidence_pages": [6],
+            },
+        },
+        headers=headers,
+    )
+    assert submit_resp.status_code == 200
+    assert submit_resp.json()["done"] is True
+
+    done_state = client.get("/state", headers=headers)
+    assert done_state.status_code == 200
+    done_payload = done_state.json()
+    assert done_payload["done"] is True
+    assert done_payload["task_config"]["ground_truth"] is not None
+    assert done_payload["task_config"]["ground_truth"]["evidence_pages"] == [6]
+
+    # Explicit create_app(expose_ground_truth=True) also exposes mid-episode
+    explicit_client = TestClient(create_app(expose_ground_truth=True))
+    explicit_client.post("/reset", json={"task_id": "easy_water_consumption"}, headers=headers)
+    assert explicit_client.get("/state", headers=headers).json()["task_config"]["ground_truth"] is not None
 
 
 # ---------------------------------------------------------------------------
@@ -495,19 +555,21 @@ def test_gymnasium_env_wrapper_and_check_env():
     assert isinstance(env.render(), str)
 
     # Execute a dict action and verify 5-tuple return
-    obs, reward, terminated, truncated, info = env.step(
-        {
-            "action_type": 0,
-            "page_number": 1,
-            "query": "Water Stewardship",
-            "table_index": 0,
-            "metric_name": "",
-            "value": [0.0],
-            "unit": "",
-            "discrepancy_detected": 0,
-            "narrative_assessment": "",
-        }
-    )
+    empty_evidence = np.zeros(env.max_pages, dtype=np.int8)
+    search_action = {
+        "action_type": 0,
+        "page_number": 1,
+        "query": "Water Stewardship",
+        "table_index": 0,
+        "metric_name": "",
+        "value": np.array([0.0], dtype=np.float64),
+        "unit": "",
+        "evidence_pages": empty_evidence,
+        "discrepancy_detected": 0,
+        "narrative_assessment": "",
+    }
+    assert env.action_space.contains(search_action)
+    obs, reward, terminated, truncated, info = env.step(search_action)
     assert env.observation_space.contains(obs)
     assert terminated is False
     assert truncated is False
@@ -527,6 +589,45 @@ def test_gymnasium_env_wrapper_and_check_env():
     assert terminated is True
     assert truncated is False
     env.close()
+
+
+def test_gymnasium_dict_evidence_pages_citation_reward():
+    env_no_cite = ESGAuditGymEnv(task_id="easy_water_consumption")
+    env_with_cite = ESGAuditGymEnv(task_id="easy_water_consumption")
+    assert isinstance(env_with_cite.action_space["evidence_pages"], gym.spaces.MultiBinary)
+
+    env_no_cite.reset(seed=None)
+    env_with_cite.reset(seed=None)
+
+    base_submit = {
+        "action_type": 2,
+        "page_number": 1,
+        "query": "",
+        "table_index": 0,
+        "metric_name": "Total Water Consumption",
+        "value": np.array([7.2], dtype=np.float64),
+        "unit": "megalitres",
+        "evidence_pages": np.zeros(env_no_cite.max_pages, dtype=np.int8),
+        "discrepancy_detected": 0,
+        "narrative_assessment": "",
+    }
+    cited_mask = np.zeros(env_with_cite.max_pages, dtype=np.int8)
+    cited_mask[5] = 1  # 1-indexed page 6 (Water Stewardship evidence page)
+    cited_submit = dict(base_submit, evidence_pages=cited_mask)
+
+    assert env_no_cite.action_space.contains(base_submit)
+    assert env_with_cite.action_space.contains(cited_submit)
+
+    _, r_no_cite, term_no, trunc_no, _ = env_no_cite.step(base_submit)
+    _, r_with_cite, term_yes, trunc_yes, _ = env_with_cite.step(cited_submit)
+
+    assert term_no is True and trunc_no is False
+    assert term_yes is True and trunc_yes is False
+    assert (r_with_cite - r_no_cite) == pytest.approx(0.05)
+    assert env_with_cite.state().steps[-1].action.submit_finding.evidence_pages == [6]
+
+    env_no_cite.close()
+    env_with_cite.close()
 
 
 def test_eval_baselines_smoke(tmp_path):
